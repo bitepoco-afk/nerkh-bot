@@ -19,6 +19,11 @@ ASSETS = [
     ("GRAM", "گرام (تون)"),
     ("XAUT", "تتر گلد"),
     ("PAXG", "پکس گلد"),
+    ("BNB", "بایننس کوین"),
+    ("SOL", "سولانا"),
+    ("ADA", "کاردانو"),
+    ("DOGE", "دوج‌کوین"),
+    ("SHIB", "شیبا (هر ۱۰۰۰ عدد)"),
 ]
 SYMS = [a for a, _ in ASSETS]
 
@@ -223,6 +228,23 @@ SOURCES = [
 ]
 
 
+def fix_shib(q):
+    """قیمت شیبا را «به ازای ۱۰۰۰ عدد» نشان می‌دهیم.
+    بعضی صرافی‌ها قیمت یک عدد و بعضی قیمت هزارتایی می‌دهند؛
+    اگر قیمت خیلی ریز بود ×۱۰۰۰ می‌شود."""
+    usdt_t = (q.get(("USDT", "T")) or (None,))[0]
+    out = dict(q)
+    for kind in ("U", "T"):
+        v = q.get(("SHIB", kind))
+        if not v:
+            continue
+        p, ch = v
+        ref = p if kind == "U" else (p / usdt_t if usdt_t else None)
+        if ref is not None and ref < 0.0005:
+            out[("SHIB", kind)] = (p * 1000, ch)
+    return out
+
+
 def pick_source():
     for name, fn in SOURCES:
         try:
@@ -234,6 +256,7 @@ def pick_source():
         if missing:
             print(f"[skip] {name}: missing core prices {missing}")
             continue
+        q = fix_shib(q)
         print(f"[use] {name}: {len(q)} prices")
         return name, q
     raise RuntimeError("No healthy price source; nothing posted")
@@ -322,49 +345,55 @@ def fmt_toman(p):
 
 
 def build_message(src_name, q, tgju, brent, now):
+    # ---- بلوک بالای پست: تتر، سکه امامی، طلای ۱۸ عیار، نفت
+    top = []
+    sources = [f"منبع: {src_name}"]
+    usdt = q.get(("USDT", "T"))
+    if usdt:
+        top.append(f"{dot(usdt[1])} تتر: {fmt_toman(usdt[0])} تومان{pct(usdt[1], True)}")
+    coin = (tgju or {}).get("sekee")
+    if coin:
+        top.append(f"{dot(coin[1])} سکه امامی: {fmt_toman(coin[0])} تومان{pct(coin[1], True)}")
+    g18 = (tgju or {}).get("geram18")
+    if g18:
+        top.append(f"{dot(g18[1])} طلای ۱۸ عیار آبشده: "
+                   f"{fmt_toman(g18[0])} تومان{pct(g18[1], True)}")
+    else:
+        paxg = q.get(("PAXG", "T"))
+        if paxg:  # جایگزین محاسباتی وقتی tgju در دسترس نیست
+            est = paxg[0] / 31.1035 * 0.75
+            top.append(f"{dot(paxg[1])} طلای ۱۸ عیار آبشده (محاسباتی): "
+                       f"{fmt_toman(est)} تومان{pct(paxg[1], True)}")
+    if brent:
+        top.append(f"{dot(brent[1])} نفت برنت (هر بشکه): "
+                   f"${brent[0]:.2f}{pct(brent[1], False)}")
+        sources.append("نفت: Yahoo Finance")
+    if tgju:
+        sources.append("طلا و سکه: tgju")
+
     usd_lines = []
     for sym, _ in ASSETS:
         v = q.get((sym, "U"))
         if v:
-            usd_lines.append(f"{dot(v[1])} {sym}: ${fmt_usd(v[0])}{pct(v[1], False)}")
+            tag = sym + ("×۱۰۰۰" if sym == "SHIB" else "")
+            usd_lines.append(f"{dot(v[1])} {tag}: ${fmt_usd(v[0])}{pct(v[1], False)}")
 
     toman_lines = []
-    for sym, name in [("USDT", "تتر")] + ASSETS:
+    for sym, name in ASSETS:
         v = q.get((sym, "T"))
         if v:
             toman_lines.append(
                 f"{dot(v[1])} {name}: {fmt_toman(v[0])} تومان{pct(v[1], True)}")
 
-    extra = []
-    sources = [f"منبع: {src_name}"]
-    if brent:
-        extra.append(f"{dot(brent[1])} نفت برنت (هر بشکه): "
-                     f"${brent[0]:.2f}{pct(brent[1], False)}")
-        sources.append("نفت: Yahoo Finance")
-    g18 = (tgju or {}).get("geram18")
-    if g18:
-        extra.append(f"{dot(g18[1])} طلای ۱۸ عیار: {fmt_toman(g18[0])} تومان{pct(g18[1], True)}")
-    else:
-        paxg = q.get(("PAXG", "T"))
-        if paxg:  # جایگزین محاسباتی وقتی tgju در دسترس نیست
-            est = paxg[0] / 31.1035 * 0.75
-            extra.append(f"{dot(paxg[1])} طلای ۱۸ عیار (محاسباتی): "
-                         f"{fmt_toman(est)} تومان{pct(paxg[1], True)}")
-    coin = (tgju or {}).get("sekee")
-    if coin:
-        extra.append(f"{dot(coin[1])} سکه امامی: {fmt_toman(coin[0])} تومان{pct(coin[1], True)}")
-    if tgju:
-        sources.append("طلا و سکه: tgju")
-
-    if not (usd_lines or toman_lines):
+    if not (top or usd_lines or toman_lines):
         raise RuntimeError("No prices to post")
 
     jy, jm, jd = g2j(now.year, now.month, now.day)
     footer = (f"⏰ {fa(now.strftime('%H:%M'))} – {fa(f'{jy}/{jm:02d}/{jd:02d}')}\n"
-              + " | ".join(sources))
+              + " | ".join(sources) + f"\n📢 {CHAT_ID}")
 
     parts = ["📊 <b>قیمت لحظه‌ای بازار</b>"]
-    for block in (usd_lines, toman_lines, extra):
+    for block in (top, usd_lines, toman_lines):
         if block:
             parts.append("\n".join(block))
     parts.append(footer)
@@ -396,6 +425,9 @@ def main():
     brent = safe("brent", get_brent)
     text = build_message(src_name, q, tgju, brent, now)
     print(text)
+    if os.environ.get("DRY_RUN") == "1":
+        print("[dry-run] پیام ارسال نشد")
+        return
     send(text)
 
 
